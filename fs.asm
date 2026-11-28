@@ -1,13 +1,13 @@
-; fs.asm - Модуль файлового менеджера (My Computer, Drive C/D, каталоги)
+; fs.asm - Динамический файловый менеджер MyOS (VFS)
 
 fs_draw_window:
     pusha
-    cmp byte [fs_view], 1
-    je .view_drive_c
-    cmp byte [fs_view], 2
-    je .view_subdir
+    cmp byte [fs_view], 0
+    jne .draw_vfs_dir
 
-    ; --- РЕЖИМ 0: [ My Computer ] ---
+    ; ==========================================
+    ; РЕЖИМ 0: [ My Computer ]
+    ; ==========================================
     mov ch, 5
     mov cl, 20
     mov dh, 18
@@ -16,7 +16,7 @@ fs_draw_window:
     mov si, msg_win_title
     call video_draw_window
 
-    ; Строка 0: Drive C: (строка 8, колонка 22, ширина 37 символов)
+    ; Drive C:
     mov bl, 0x1F
     cmp byte [drive_sel], 0
     jne .dc_norm
@@ -27,7 +27,7 @@ fs_draw_window:
     mov si, msg_drive_c
     call video_print_attr_string
 
-    ; Строка 1: Drive D: (строка 10, колонка 22, ширина 37 символов)
+    ; Drive D:
     mov bl, 0x1F
     cmp byte [drive_sel], 1
     jne .dd_norm
@@ -38,7 +38,7 @@ fs_draw_window:
     mov si, msg_drive_d
     call video_print_attr_string
 
-    ; Подсказка внизу окна (строка 16, колонка 22, ширина 37 символов)
+    ; Подсказка
     mov dh, 16
     mov dl, 22
     mov bl, 0x17
@@ -46,151 +46,287 @@ fs_draw_window:
     call video_print_attr_string
     jmp .done
 
-.view_drive_c:
-    ; --- РЕЖИМ 1: [ Local Disk (C:) ] ---
+    ; ==========================================
+    ; РЕЖИМ 1: Динамический просмотр директории
+    ; ==========================================
+.draw_vfs_dir:
+    call fs_build_title         ; Формируем заголовок окна в fs_title_buf
+
     mov ch, 5
     mov cl, 20
     mov dh, 18
     mov dl, 60
     mov bh, 0x1F
-    mov si, msg_drive_c_title
+    mov si, fs_title_buf
     call video_draw_window
 
-    ; Используем переменную fs_loop_idx вместо регистра CX
-    mov byte [fs_loop_idx], 0
-.c_loop:
-    mov al, [fs_loop_idx]
-    cmp al, 4
-    jge .c_hint
+    mov byte [fs_scan_idx], 0
+    mov byte [fs_match_idx], 0
 
+.scan_loop:
+    mov al, [fs_scan_idx]
+    cmp al, VFS_MAX_ENTRIES
+    jge .scan_done
+
+    call fs_get_entry_ptr       ; DI = адрес записи в vfs_table
+
+    ; Проверяем, активна ли запись (тип != 0)
+    cmp byte [di + 12], 0
+    je .next_entry
+
+    ; Проверяем совпадение родительской папки
+    mov al, [cur_dir_id]
+    cmp [di + 13], al
+    jne .next_entry
+
+    ; Ограничение вывода на экран (максимум 7 строк в окне)
+    mov al, [fs_match_idx]
+    cmp al, 7
+    jge .next_entry
+
+    ; Форматируем строку в fs_row_buf (Имя + <DIR> или размер)
+    call fs_format_row
+
+    ; Определяем цвет выделения
     mov bl, 0x1F
-    cmp al, [file_sel]
-    jne .c_item_norm
+    mov al, [fs_match_idx]
+    cmp al, [fs_sel]
+    jne .row_norm
     mov bl, 0x0F
-.c_item_norm:
+.row_norm:
     mov dh, 8
-    add dh, al
+    add dh, [fs_match_idx]
     mov dl, 22
-
-    cmp al, 0
-    je .c_str0
-    cmp al, 1
-    je .c_str1
-    cmp al, 2
-    je .c_str2
-    mov si, msg_c_item3
-    jmp .c_print
-.c_str0:
-    mov si, msg_c_item0
-    jmp .c_print
-.c_str1:
-    mov si, msg_c_item1
-    jmp .c_print
-.c_str2:
-    mov si, msg_c_item2
-.c_print:
+    mov si, fs_row_buf
     call video_print_attr_string
-    inc byte [fs_loop_idx]
-    jmp .c_loop
 
-.c_hint:
+    inc byte [fs_match_idx]
+
+.next_entry:
+    inc byte [fs_scan_idx]
+    jmp .scan_loop
+
+.scan_done:
+    mov al, [fs_match_idx]
+    mov [fs_count], al          ; Сохраняем актуальное число элементов в папке
+
+    ; Подсказка внизу окна
     mov dh, 16
     mov dl, 22
     mov bl, 0x17
-    mov si, msg_drive_c_hint
-    call video_print_attr_string
-    jmp .done
-
-.view_subdir:
-    ; --- РЕЖИМ 2: Содержимое каталога [SYSTEM] или [DOCS] ---
-    mov ch, 5
-    mov cl, 20
-    mov dh, 18
-    mov dl, 60
-    mov bh, 0x1F
-    cmp byte [sub_dir], 1
-    je .sub_docs_t
-    mov si, msg_sys_title
-    jmp .sub_draw_box
-.sub_docs_t:
-    mov si, msg_docs_title
-.sub_draw_box:
-    call video_draw_window
-
-    mov byte [fs_max_tmp], 3
-    cmp byte [sub_dir], 1
-    jne .sub_init_loop
-    mov byte [fs_max_tmp], 2
-
-.sub_init_loop:
-    mov byte [fs_loop_idx], 0
-.sub_loop:
-    mov al, [fs_loop_idx]
-    cmp al, [fs_max_tmp]
-    jge .sub_hint
-
-    mov bl, 0x1F
-    cmp al, [sub_sel]
-    jne .sub_item_norm
-    mov bl, 0x0F
-.sub_item_norm:
-    mov dh, 8
-    add dh, al
-    mov dl, 22
-
-    cmp byte [sub_dir], 1
-    je .sub_docs_items
-
-    cmp al, 0
-    je .sys_s0
-    cmp al, 1
-    je .sys_s1
-    mov si, msg_sys_fitem2
-    jmp .sub_print
-.sys_s0:
-    mov si, msg_sys_fitem0
-    jmp .sub_print
-.sys_s1:
-    mov si, msg_sys_fitem1
-    jmp .sub_print
-
-.sub_docs_items:
-    cmp al, 0
-    je .docs_s0
-    mov si, msg_docs_fitem1
-    jmp .sub_print
-.docs_s0:
-    mov si, msg_docs_fitem0
-
-.sub_print:
-    call video_print_attr_string
-    inc byte [fs_loop_idx]
-    jmp .sub_loop
-
-.sub_hint:
-    mov dh, 16
-    mov dl, 22
-    mov bl, 0x17
-    mov si, msg_subdir_hint
+    mov si, msg_fs_hint
     call video_print_attr_string
 
 .done:
     popa
     ret
 
-; Главный диспетчер клавиш для файлового менеджера
-fs_handle_keys:
-    cmp byte [fs_view], 1
-    je handle_drive_c_keys
-    cmp byte [fs_view], 2
-    je handle_subdir_keys
+; ==========================================
+; ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ VFS
+; ==========================================
 
-handle_my_comp_keys:
-    cmp ah, 0x48            ; Up
+; Вход: AL = индекс записи (0..15) -> Выход: DI = адрес в vfs_table
+fs_get_entry_ptr:
+    push ax
+    push bx
+    xor ah, ah
+    mov bl, VFS_ENTRY_SIZE
+    mul bl
+    mov di, vfs_table
+    add di, ax
+    pop bx
+    pop ax
+    ret
+
+; Находит запись по номеру в текущем списке (fs_sel) -> Выход: AL = индекс в vfs_table, DI = адрес, CF=1 если не найдено
+fs_get_selected_entry:
+    push bx
+    push cx
+    xor cl, cl                  ; Счетчик в таблице (0..15)
+    xor bl, bl                  ; Счетчик совпадений в текущей папке
+.loop:
+    cmp cl, VFS_MAX_ENTRIES
+    jge .not_found
+
+    mov al, cl
+    call fs_get_entry_ptr
+    cmp byte [di + 12], 0
+    je .next
+    mov al, [cur_dir_id]
+    cmp [di + 13], al
+    jne .next
+
+    cmp bl, [fs_sel]
+    je .found
+    inc bl
+.next:
+    inc cl
+    jmp .loop
+
+.found:
+    mov al, cl
+    clc
+    pop cx
+    pop bx
+    ret
+
+.not_found:
+    stc
+    pop cx
+    pop bx
+    ret
+
+; Формирует заголовок окна в fs_title_buf
+fs_build_title:
+    pusha
+    mov al, [cur_dir_id]
+    cmp al, 0xFF
+    jne .sub_title
+
+    ; Корень диска C:
+    mov si, msg_drive_c_title
+    mov di, fs_title_buf
+.copy_root:
+    lodsb
+    stosb
+    cmp al, 0
+    jne .copy_root
+    popa
+    ret
+
+.sub_title:
+    ; Заголовок вида "[ C:\ИМЯ_ПАПКИ ]"
+    call fs_get_entry_ptr       ; DI = дескриптор текущей папки
+    mov si, di
+    mov di, fs_title_buf
+
+    mov byte [di], '['
+    mov byte [di+1], ' '
+    mov byte [di+2], 'C'
+    mov byte [di+3], ':'
+    mov byte [di+4], '\'
+    add di, 5
+
+.copy_name:
+    lodsb
+    cmp al, 0
+    je .finish_title
+    stosb
+    jmp .copy_name
+
+.finish_title:
+    mov byte [di], ' '
+    mov byte [di+1], ']'
+    mov byte [di+2], 0
+    popa
+    ret
+
+; Форматирует запись DI в 37-символьную строку fs_row_buf
+fs_format_row:
+    pusha
+    push di                     ; Сохраняем указатель на дескриптор
+
+    ; 1. Заполняем буфер 37 пробелами и ставим 0 в конце
+    mov di, fs_row_buf
+    mov cx, 37
+    mov al, ' '
+    rep stosb
+    mov byte [di], 0
+
+    pop si                      ; SI = указатель на дескриптор
+    push si
+
+    ; 2. Копируем имя (если папка — обрамляем в [ИМЯ])
+    mov di, fs_row_buf
+    cmp byte [si + 12], 2
+    jne .copy_file_name
+
+    mov byte [di], '['
+    inc di
+.copy_dir_name:
+    lodsb
+    cmp al, 0
+    je .close_dir_bracket
+    stosb
+    jmp .copy_dir_name
+.close_dir_bracket:
+    mov byte [di], ']'
+    jmp .format_meta
+
+.copy_file_name:
+    lodsb
+    cmp al, 0
+    je .format_meta
+    stosb
+    jmp .copy_file_name
+
+    ; 3. Записываем <DIR> или размер в колонку 27 буфера
+.format_meta:
+    pop si                      ; Восстанавливаем указатель на дескриптор
+    cmp byte [si + 12], 2
+    jne .print_file_size
+
+    ; Это папка -> пишем <DIR>
+    mov di, fs_row_buf + 27
+    mov si, msg_tag_dir
+    mov cx, 5
+    rep movsb
+    jmp .fmt_done
+
+.print_file_size:
+    ; Это файл -> выводим размер из [SI + 14]
+    mov ax, [si + 14]
+    mov di, fs_row_buf + 27
+    call fs_int_to_str          ; Запишет число и сдвинет DI
+    mov byte [di], ' '
+    mov byte [di+1], 'B'
+
+.fmt_done:
+    popa
+    ret
+
+; Переводит беззнаковое число AX в ASCII и записывает по адресу DI (DI сдвигается)
+fs_int_to_str:
+    push ax
+    push bx
+    push cx
+    push dx
+
+    mov bx, 10
+    xor cx, cx
+.div_loop:
+    xor dx, dx
+    div bx
+    push dx
+    inc cx
+    test ax, ax
+    jnz .div_loop
+
+.write_loop:
+    pop ax
+    add al, '0'
+    stosb
+    loop .write_loop
+
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; ==========================================
+; ОБРАБОТКА КЛАВИШ ФАЙЛОВОГО МЕНЕДЖЕРА
+; ==========================================
+fs_handle_keys:
+    cmp byte [fs_view], 0
+    jne handle_vfs_keys
+
+    ; --- Клавиши в [ My Computer ] ---
+    cmp ah, 0x48                ; Up
     je .mc_up
-    cmp ah, 0x50            ; Down
+    cmp ah, 0x50                ; Down
     je .mc_down
-    cmp al, 13              ; Enter
+    cmp al, 13                  ; Enter
     je .mc_enter
     jmp desktop_loop
 
@@ -210,104 +346,81 @@ handle_my_comp_keys:
 
 .mc_enter:
     cmp byte [drive_sel], 0
-    jne desktop_loop        ; Drive D демонстрационный
+    jne desktop_loop            ; Drive D: демонстрационный
     mov byte [fs_view], 1
-    mov byte [file_sel], 0
+    mov byte [cur_dir_id], 0xFF ; Открываем корень диска C:
+    mov byte [fs_sel], 0
     call fs_draw_window
     jmp desktop_loop
 
-handle_drive_c_keys:
-    cmp ah, 0x0E            ; Backspace (скан-код)
-    je .dc_back
-    cmp al, 0x08            ; Backspace (ASCII)
-    je .dc_back
-    cmp al, 0x7F            ; Backspace (DEL)
-    je .dc_back
-    cmp ah, 0x48            ; Up
-    je .dc_up
-    cmp ah, 0x50            ; Down
-    je .dc_down
-    cmp al, 13              ; Enter
-    je .dc_enter
+    ; --- Клавиши внутри диска C: и подкаталогов ---
+handle_vfs_keys:
+    cmp ah, 0x0E                ; Backspace (скан-код)
+    je .vfs_back
+    cmp al, 0x08                ; Backspace (ASCII)
+    je .vfs_back
+    cmp al, 0x7F                ; Backspace (DEL)
+    je .vfs_back
+    cmp ah, 0x48                ; Up
+    je .vfs_up
+    cmp ah, 0x50                ; Down
+    je .vfs_down
+    cmp al, 13                  ; Enter
+    je .vfs_enter
     jmp desktop_loop
 
-.dc_back:
+.vfs_back:
+    mov al, [cur_dir_id]
+    cmp al, 0xFF
+    je .to_my_computer          ; Из корня C: возвращаемся в My Computer
+
+    ; Поднимаемся на уровень вверх через Parent ID текущей папки
+    call fs_get_entry_ptr       ; DI = запись текущей папки
+    mov al, [di + 13]           ; Берем ее Parent ID
+    mov [cur_dir_id], al
+    mov byte [fs_sel], 0
+    call fs_draw_window
+    jmp desktop_loop
+
+.to_my_computer:
     mov byte [fs_view], 0
     call fs_draw_window
     jmp desktop_loop
 
-.dc_up:
-    cmp byte [file_sel], 0
-    je .dc_up_done
-    dec byte [file_sel]
-.dc_up_done:
+.vfs_up:
+    cmp byte [fs_sel], 0
+    je desktop_loop
+    dec byte [fs_sel]
     call fs_draw_window
     jmp desktop_loop
 
-.dc_down:
-    cmp byte [file_sel], 3
-    jge .dc_dn_done
-    inc byte [file_sel]
-.dc_dn_done:
+.vfs_down:
+    mov al, [fs_count]
+    cmp al, 0
+    je desktop_loop
+    dec al                      ; Макс. индекс = fs_count - 1
+    cmp [fs_sel], al
+    jge desktop_loop
+    inc byte [fs_sel]
     call fs_draw_window
     jmp desktop_loop
 
-.dc_enter:
-    cmp byte [file_sel], 0
-    je .open_sys_dir
-    cmp byte [file_sel], 1
-    je .open_docs_dir
+.vfs_enter:
+    cmp byte [fs_count], 0
+    je desktop_loop
+
+    call fs_get_selected_entry  ; AL = индекс в vfs_table, DI = адрес записи
+    jc desktop_loop
+
+    ; Если выбрана папка (тип == 2) — проваливаемся в нее
+    cmp byte [di + 12], 2
+    je .enter_dir
+
+    ; Если выбран файл (тип == 1) — точка входа для будущего текстового редактора
     jmp desktop_loop
 
-.open_sys_dir:
-    mov byte [sub_dir], 0
-    mov byte [sub_sel], 0
-    mov byte [fs_view], 2
-    call fs_draw_window
-    jmp desktop_loop
-
-.open_docs_dir:
-    mov byte [sub_dir], 1
-    mov byte [sub_sel], 0
-    mov byte [fs_view], 2
-    call fs_draw_window
-    jmp desktop_loop
-
-handle_subdir_keys:
-    cmp ah, 0x0E            ; Backspace (скан-код)
-    je .sub_back
-    cmp al, 0x08            ; Backspace (ASCII)
-    je .sub_back
-    cmp al, 0x7F            ; Backspace (DEL)
-    je .sub_back
-    cmp ah, 0x48            ; Up
-    je .sub_up
-    cmp ah, 0x50            ; Down
-    je .sub_down
-    jmp desktop_loop
-
-.sub_back:
-    mov byte [fs_view], 1
-    call fs_draw_window
-    jmp desktop_loop
-
-.sub_up:
-    cmp byte [sub_sel], 0
-    je .sub_up_done
-    dec byte [sub_sel]
-.sub_up_done:
-    call fs_draw_window
-    jmp desktop_loop
-
-.sub_down:
-    mov bl, 2               ; Макс индекс для [SYSTEM] (3 файла -> 0..2)
-    cmp byte [sub_dir], 1
-    jne .sub_check_max
-    mov bl, 1               ; Макс индекс для [DOCS] (2 файла -> 0..1)
-.sub_check_max:
-    cmp [sub_sel], bl
-    jge .sub_dn_done
-    inc byte [sub_sel]
-.sub_dn_done:
+.enter_dir:
+    mov [cur_dir_id], al        ; Новый cur_dir_id = индекс открытой папки
+    mov byte [fs_sel], 0
     call fs_draw_window
     jmp desktop_loop

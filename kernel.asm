@@ -107,9 +107,9 @@ init_desktop:
     mov byte [modal_open], 0
     mov byte [fs_view], 0
     mov byte [drive_sel], 0
-    mov byte [file_sel], 0
-    mov byte [sub_dir], 0
-    mov byte [sub_sel], 0
+    mov byte [cur_dir_id], 0xFF
+    mov byte [fs_sel], 0
+    mov byte [fs_count], 0
 
     call ui_draw_desktop
 
@@ -295,5 +295,5 @@ reboot:
 %include "fs.asm"
 %include "data.asm"
 
-; Выравнивание под размер 8 секторов (4096 байт)
-times 4096-($-$$) db 0
+; Выравнивание под размер 17 секторов (8704 байт)
+times 8704-($-$$) db 0

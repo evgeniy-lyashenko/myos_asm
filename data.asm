@@ -1,4 +1,4 @@
-; data.asm - Глобальные переменные состояния и строки MyOS
+; data.asm - Глобальные переменные состояния, строки и VFS MyOS
 
 ; --- Переменные видеодрайвера ---
 win_y1:        db 0
@@ -23,14 +23,16 @@ active_menu:   db 0
 menu_sel:      db 0
 modal_open:    db 0
 
-; --- Переменные файлового менеджера ---
-fs_view:       db 0
-drive_sel:     db 0
-file_sel:      db 0
-sub_dir:       db 0
-sub_sel:       db 0
-fs_loop_idx:   db 0
-fs_max_tmp:    db 0
+; --- Переменные динамического файлового менеджера ---
+fs_view:       db 0             ; 0 = My Computer, 1 = Просмотр диска C: / папок
+drive_sel:     db 0             ; 0 = C:, 1 = D:
+cur_dir_id:    db 0xFF          ; 0xFF = корень C:, иначе индекс папки в vfs_table
+fs_sel:        db 0             ; Индекс выбранного элемента в текущем окне (0..fs_count-1)
+fs_count:      db 0             ; Количество элементов в текущей директории
+fs_scan_idx:   db 0             ; Счетчик сканирования таблицы
+fs_match_idx:  db 0             ; Счетчик найденных элементов
+fs_row_buf:    times 38 db 0    ; Буфер строки для отрисовки (37 символов + 0)
+fs_title_buf:  times 24 db 0    ; Динамический заголовок окна
 
 ; --- Строки экрана приветствия ---
 msg_kernel_loaded: db 'Kernel loaded successfully. Press Enter to continue...', 13, 10, 0
@@ -54,26 +56,102 @@ msg_about_line1:   db 'MyOS Real Mode Operating System', 0
 msg_about_line2:   db 'Architecture: x86 16-bit (BIOS)', 0
 msg_about_btn:     db '[ Enter / ESC ]', 0
 
-; --- Строки файлового менеджера (строго 37 символов для рамок 20..60) ---
+; --- Строки файлового менеджера ---
 msg_win_title:     db '[ My Computer ]', 0
 msg_drive_c:       db 'Drive C:    Total 1TB  Free 500GB    ', 0
 msg_drive_d:       db 'Drive D:    Total 1TB  Free 500GB    ', 0
 msg_mycomp_hint:   db '[Up/Dn] Select  [Enter] Open         ', 0
 
 msg_drive_c_title: db '[ Local Disk (C:) ]', 0
-msg_c_item0:       db '[SYSTEM]                   <DIR>     ', 0
-msg_c_item1:       db '[DOCS]                     <DIR>     ', 0
-msg_c_item2:       db 'README.TXT                 128 B     ', 0
-msg_c_item3:       db 'KERNEL.SYS                  4 KB     ', 0
-msg_drive_c_hint:  db '[Up/Dn] Move [Enter] Open [BkSp] Back', 0
+msg_fs_hint:       db '[Up/Dn] Move [Enter] Open [BkSp] Back', 0
+msg_tag_dir:       db '<DIR>', 0
+msg_tag_bytes:     db ' B', 0
 
-msg_sys_title:     db '[ C:\SYSTEM ]', 0
-msg_sys_fitem0:    db 'BOOT.BIN                   512 B     ', 0
-msg_sys_fitem1:    db 'IO.SYS                      2 KB     ', 0
-msg_sys_fitem2:    db 'CONFIG.SYS                  64 B     ', 0
+; ==========================================
+; ВИРТУАЛЬНАЯ ФАЙЛОВАЯ СИСТЕМА (RAM-DISK)
+; Формат записи (20 байт):
+;   +0  [12 байт] Имя (0-терминированное)
+;   +12 [1 байт]  Тип: 0=пусто, 1=файл, 2=папка
+;   +13 [1 байт]  Parent ID (0xFF = корень C:)
+;   +14 [2 байта] Размер в байтах
+;   +16 [2 байта] Указатель на буфер данных в vfs_pool
+;   +18 [2 байта] Резерв
+; ==========================================
+VFS_MAX_ENTRIES equ 16
+VFS_ENTRY_SIZE  equ 20
+VFS_SLOT_SIZE   equ 256
 
-msg_docs_title:    db '[ C:\DOCS ]', 0
-msg_docs_fitem0:   db 'NOTES.TXT                  256 B     ', 0
-msg_docs_fitem1:   db 'TODO.TXT                   128 B     ', 0
+vfs_table:
+    ; Индекс 0: Папка [SYSTEM] в корне (0xFF)
+    db 'SYSTEM', 0, 0, 0, 0, 0, 0
+    db 2, 0xFF
+    dw 0, 0, 0
 
-msg_subdir_hint:   db '[Up/Dn] Move            [BkSp] Back  ', 0
+    ; Индекс 1: Папка [DOCS] в корне (0xFF)
+    db 'DOCS', 0, 0, 0, 0, 0, 0, 0, 0
+    db 2, 0xFF
+    dw 0, 0, 0
+
+    ; Индекс 2: README.TXT в корне (0xFF)
+    db 'README.TXT', 0, 0
+    db 1, 0xFF
+    dw 33, vfs_pool + (2 * VFS_SLOT_SIZE), 0
+
+    ; Индекс 3: KERNEL.SYS в корне (0xFF)
+    db 'KERNEL.SYS', 0, 0
+    db 1, 0xFF
+    dw 24, vfs_pool + (3 * VFS_SLOT_SIZE), 0
+
+    ; Индекс 4: BOOT.BIN внутри SYSTEM (Parent = 0)
+    db 'BOOT.BIN', 0, 0, 0, 0
+    db 1, 0
+    dw 19, vfs_pool + (4 * VFS_SLOT_SIZE), 0
+
+    ; Индекс 5: CONFIG.SYS внутри SYSTEM (Parent = 0)
+    db 'CONFIG.SYS', 0, 0
+    db 1, 0
+    dw 23, vfs_pool + (5 * VFS_SLOT_SIZE), 0
+
+    ; Индекс 6: NOTES.TXT внутри DOCS (Parent = 1)
+    db 'NOTES.TXT', 0, 0, 0
+    db 1, 1
+    dw 28, vfs_pool + (6 * VFS_SLOT_SIZE), 0
+
+    ; Индекс 7: TODO.TXT внутри DOCS (Parent = 1)
+    db 'TODO.TXT', 0, 0, 0, 0
+    db 1, 1
+    dw 29, vfs_pool + (7 * VFS_SLOT_SIZE), 0
+
+    ; Индексы 8..15: Свободные слоты для новых/скопированных файлов
+    times (8 * VFS_ENTRY_SIZE) db 0
+
+; Пул данных файлов (16 слотов по 256 байт)
+vfs_pool:
+    times (2 * VFS_SLOT_SIZE) db 0 ; Слоты 0, 1 (папки)
+
+    ; Слот 2: README.TXT
+    db 'Welcome to MyOS Dynamic VFS v1.0!'
+    times (VFS_SLOT_SIZE - 33) db 0
+
+    ; Слот 3: KERNEL.SYS
+    db '[BINARY KERNEL IMAGE x86]'
+    times (VFS_SLOT_SIZE - 24) db 0
+
+    ; Слот 4: BOOT.BIN
+    db '[MBR BOOTLOADER 512B]'
+    times (VFS_SLOT_SIZE - 19) db 0
+
+    ; Слот 5: CONFIG.SYS
+    db 'TZ=UTC+3', 13, 10, 'MODE=80x25', 13, 10
+    times (VFS_SLOT_SIZE - 23) db 0
+
+    ; Слот 6: NOTES.TXT
+    db 'Meeting notes: finish VFS.'
+    times (VFS_SLOT_SIZE - 28) db 0
+
+    ; Слот 7: TODO.TXT
+    db '1. Text Editor', 13, 10, '2. Copy/Paste'
+    times (VFS_SLOT_SIZE - 29) db 0
+
+    ; Слоты 8..15: Пустые буферы
+    times (8 * VFS_SLOT_SIZE) db 0
