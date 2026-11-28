@@ -34,6 +34,19 @@ fs_match_idx:  db 0             ; Счетчик найденных элемен
 fs_row_buf:    times 38 db 0    ; Буфер строки для отрисовки (37 символов + 0)
 fs_title_buf:  times 24 db 0    ; Динамический заголовок окна
 
+; --- Переменные текстового редактора ---
+editor_active: db 0             ; 1 = открыт текстовый редактор
+ed_file_idx:   db 0             ; Индекс редактируемого файла в vfs_table
+ed_entry_ptr:  dw 0             ; Адрес дескриптора редактируемого файла
+ed_len:        dw 0             ; Текущая длина текста в редакторе
+ed_cursor:     dw 0             ; Позиция курсора в ed_buffer (0..ed_len)
+ed_draw_row:   db 0             ; Вспомогательная строка при отрисовке
+ed_draw_col:   db 0             ; Вспомогательная колонка при отрисовке
+ed_cur_scr_y:  db 0             ; Экранная строка аппаратного курсора
+ed_cur_scr_x:  db 0             ; Экранная колонка аппаратного курсора
+ed_title_buf:  times 32 db 0    ; Буфер заголовка окна редактора
+ed_buffer:     times 256 db 0   ; Рабочий буфер редактирования текста
+
 ; --- Строки экрана приветствия ---
 msg_kernel_loaded: db 'Kernel loaded successfully. Press Enter to continue...', 13, 10, 0
 msg_welcome:       db 'Welcome to MyOS!', 0
@@ -67,6 +80,11 @@ msg_fs_hint:       db '[Up/Dn] Move [Enter] Open [BkSp] Back', 0
 msg_tag_dir:       db '<DIR>', 0
 msg_tag_bytes:     db ' B', 0
 
+; --- Строки текстового редактора ---
+msg_ed_prefix:     db '[ Editor: ', 0
+msg_ed_suffix:     db ' ]', 0
+msg_ed_hint:       db '[F2] Save & Exit   [ESC] Exit without Save   [Arrows] Move Cursor', 0
+
 ; ==========================================
 ; ВИРТУАЛЬНАЯ ФАЙЛОВАЯ СИСТЕМА (RAM-DISK)
 ; Формат записи (20 байт):
@@ -92,10 +110,10 @@ vfs_table:
     db 2, 0xFF
     dw 0, 0, 0
 
-    ; Индекс 2: README.TXT в корне (0xFF)
+    ; Индекс 2: README.TXT в корне (0xFF) -> 'Welcome from README.TXT' (23 байта)
     db 'README.TXT', 0, 0
     db 1, 0xFF
-    dw 33, vfs_pool + (2 * VFS_SLOT_SIZE), 0
+    dw 23, vfs_pool + (2 * VFS_SLOT_SIZE), 0
 
     ; Индекс 3: KERNEL.SYS в корне (0xFF)
     db 'KERNEL.SYS', 0, 0
@@ -129,9 +147,9 @@ vfs_table:
 vfs_pool:
     times (2 * VFS_SLOT_SIZE) db 0 ; Слоты 0, 1 (папки)
 
-    ; Слот 2: README.TXT
-    db 'Welcome to MyOS Dynamic VFS v1.0!'
-    times (VFS_SLOT_SIZE - 33) db 0
+    ; Слот 2: README.TXT (23 байта)
+    db 'Welcome from README.TXT'
+    times (VFS_SLOT_SIZE - 23) db 0
 
     ; Слот 3: KERNEL.SYS
     db '[BINARY KERNEL IMAGE x86]'

@@ -105,6 +105,7 @@ init_desktop:
     mov byte [active_menu], 0
     mov byte [menu_sel], 0
     mov byte [modal_open], 0
+    mov byte [editor_active], 0
     mov byte [fs_view], 0
     mov byte [drive_sel], 0
     mov byte [cur_dir_id], 0xFF
@@ -126,6 +127,12 @@ desktop_loop:
     mov ah, 0x00
     int 0x16
 
+    ; 0. Если открыт текстовый редактор
+    cmp byte [editor_active], 1
+    jne .check_modal
+    jmp editor_handle_keys
+
+.check_modal:
     ; 1. Если открыто модальное окно "About MyOS"
     cmp byte [modal_open], 1
     jne .check_menu
@@ -293,7 +300,8 @@ reboot:
 %include "clock.asm"
 %include "ui.asm"
 %include "fs.asm"
+%include "editor.asm"
 %include "data.asm"
 
-; Выравнивание под размер 17 секторов (8704 байт)
-times 8704-($-$$) db 0
+; Выравнивание под размер 20 секторов (10240 байт)
+times 10240-($-$$) db 0

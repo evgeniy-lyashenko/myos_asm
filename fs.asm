@@ -176,6 +176,41 @@ fs_get_selected_entry:
     pop bx
     ret
 
+; Проверяет, оканчивается ли имя файла в [DI] на ".TXT"
+; Выход: CF=0 если .TXT, CF=1 если другое расширение
+fs_is_txt_file:
+    push ax
+    push si
+    mov si, di
+.find_end:
+    lodsb
+    cmp al, 0
+    jne .find_end
+    ; SI указывает на байт после 0, имя должно быть минимум 4 символа (".TXT")
+    sub si, 5
+    cmp si, di
+    jb .not_txt
+
+    cmp byte [si], '.'
+    jne .not_txt
+    cmp byte [si+1], 'T'
+    jne .not_txt
+    cmp byte [si+2], 'X'
+    jne .not_txt
+    cmp byte [si+3], 'T'
+    jne .not_txt
+
+    clc
+    pop si
+    pop ax
+    ret
+
+.not_txt:
+    stc
+    pop si
+    pop ax
+    ret
+
 ; Формирует заголовок окна в fs_title_buf
 fs_build_title:
     pusha
@@ -204,7 +239,7 @@ fs_build_title:
     mov byte [di+1], ' '
     mov byte [di+2], 'C'
     mov byte [di+3], ':'
-    mov byte [di+4], '\'
+    mov byte [di+4], ''
     add di, 5
 
 .copy_name:
@@ -416,7 +451,14 @@ handle_vfs_keys:
     cmp byte [di + 12], 2
     je .enter_dir
 
-    ; Если выбран файл (тип == 1) — точка входа для будущего текстового редактора
+    ; Если выбран файл (тип == 1) — проверяем расширение .TXT
+    cmp byte [di + 12], 1
+    jne desktop_loop
+
+    call fs_is_txt_file
+    jc desktop_loop             ; Если не .TXT (например .SYS / .BIN) — не открываем
+
+    call editor_open            ; AL = индекс файла, DI = дескриптор
     jmp desktop_loop
 
 .enter_dir:
