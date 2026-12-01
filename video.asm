@@ -128,11 +128,19 @@ video_print_char:
     ret
 
 ; Печать строки SI с цветом BL в координатах (DH=строка, DL=колонка)
+; Сохраняет и восстанавливает исходную позицию аппаратного курсора
 video_print_attr_string:
     pusha
     mov [str_row], dh
     mov [str_col], dl
     mov [str_attr], bl
+
+    ; Сохраняем текущую позицию курсора (в DX: DH=строка, DL=колонка)
+    mov ah, 0x03
+    mov bh, 0
+    int 0x10
+    push dx
+
 .loop:
     lodsb
     cmp al, 0
@@ -154,7 +162,14 @@ video_print_attr_string:
 
     inc byte [str_col]
     jmp .loop
+
 .done:
+    ; Восстанавливаем исходную позицию курсора
+    pop dx
+    mov ah, 0x02
+    mov bh, 0
+    int 0x10
+
     popa
     ret
 

@@ -105,6 +105,7 @@ init_desktop:
     mov byte [active_menu], 0
     mov byte [menu_sel], 0
     mov byte [modal_open], 0
+    mov byte [newfile_active], 0
     mov byte [editor_active], 0
     mov byte [fs_view], 0
     mov byte [drive_sel], 0
@@ -129,8 +130,14 @@ desktop_loop:
 
     ; 0. Если открыт текстовый редактор
     cmp byte [editor_active], 1
-    jne .check_modal
+    jne .check_newfile
     jmp editor_handle_keys
+
+.check_newfile:
+    ; 0.5. Если открыто окно создания нового .TXT файла
+    cmp byte [newfile_active], 1
+    jne .check_modal
+    jmp newfile_handle_keys
 
 .check_modal:
     ; 1. Если открыто модальное окно "About MyOS"
@@ -162,7 +169,7 @@ desktop_loop:
     ; 4. Передаем управление модулю файловой системы
     jmp fs_handle_keys
 
-; --- Обработка клавиш в модальном окне ---
+; --- Обработка клавиш в модальном окно ---
 handle_modal_keys:
     cmp al, 13              ; Enter закрывает окно
     je .close_modal
