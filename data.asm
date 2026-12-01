@@ -18,6 +18,10 @@ tmp_min:       db 0
 tmp_sec:       db 0
 clock_str:     db '00:00:00 MSK', 0
 
+; --- Переменные таймера экрана приветствия ---
+welcome_end_lo: dw 0
+welcome_end_hi: dw 0
+
 ; --- Переменные интерфейса и меню ---
 active_menu:   db 0
 menu_sel:      db 0
@@ -34,10 +38,10 @@ fs_match_idx:  db 0             ; Счетчик найденных элемен
 fs_row_buf:    times 72 db 0    ; Буфер строки для отрисовки (71 символ + 0)
 fs_title_buf:  times 24 db 0    ; Динамический заголовок окна
 
-; --- Переменные создания .TXT файла ---
+; --- Переменные создания нового файла (F3) ---
 newfile_active: db 0            ; 1 = открыто окно создания файла
-nf_len:         db 0            ; Длина введенного имени (0..7)
-nf_name_buf:    times 12 db 0   ; Буфер имени нового файла
+nf_len:         db 0            ; Длина введенного имени без расширения (0..7)
+nf_name_buf:    times 16 db 0   ; Буфер имени файла (имя + .TXT + 0)
 
 ; --- Переменные текстового редактора ---
 editor_active: db 0             ; 1 = открыт текстовый редактор
@@ -53,9 +57,8 @@ ed_title_buf:  times 32 db 0    ; Буфер заголовка окна ред�
 ed_buffer:     times 256 db 0   ; Рабочий буфер редактирования текста
 
 ; --- Строки экрана приветствия ---
-msg_kernel_loaded: db 'Kernel loaded successfully. Press Enter to continue...', 13, 10, 0
 msg_welcome:       db 'Welcome to MyOS!', 0
-msg_navbar:        db '[ENTER] Open Desktop   [ESC] Reboot Computer', 0
+msg_navbar:        db 'Auto-starting Desktop in 5s...   [ENTER] Open Now   [ESC] Reboot', 0
 
 ; --- Строки панелей и меню ---
 msg_menu_file:     db ' File ', 0
@@ -76,8 +79,8 @@ msg_about_btn:     db '[ Enter / ESC ]', 0
 
 ; --- Строки файлового менеджера (ширина внутренней области = 71 символ) ---
 msg_win_title:     db '[ My Computer ]', 0
-msg_drive_c:       db 'Drive C:    Total 1TB  Free 500GB                                      ', 0
-msg_drive_d:       db 'Drive D:    Total 1TB  Free 500GB                                      ', 0
+msg_drive_c:       db 'Drive C:                        Total 1TB              Free 500GB      ', 0
+msg_drive_d:       db 'Drive D:                        Total 1TB              Free 500GB      ', 0
 msg_mycomp_hint:   db '[Up/Dn] Select  [Enter] Open                                           ', 0
 
 msg_drive_c_title: db '[ Local Disk (C:) ]', 0
@@ -85,12 +88,12 @@ msg_fs_hint_c:     db '[Up/Dn] Select  [Enter] Open  [F3] NewTXT  [Del] DeleteTX
 msg_tag_dir:       db '<DIR>', 0
 msg_tag_bytes:     db ' B', 0
 
-; --- Строки диалога создания .TXT ---
+; --- Строки окна создания нового .TXT файла ---
 msg_nf_title:        db '[ Create New .TXT File ]', 0
-msg_nf_prompt:       db 'Enter file name (max 7 chars):', 0
+msg_nf_prompt:       db 'Enter filename (max 7 chars):', 0
 msg_nf_ext:          db '.TXT', 0
 msg_nf_space:        db ' ', 0
-msg_nf_hint:         db '[Enter] Create   [ESC] Cancel', 0
+msg_nf_hint:         db '[Enter] Create  [ESC] Cancel', 0
 msg_nf_content_pref: db 'Welcome from ', 0
 
 ; --- Строки текстового редактора ---
@@ -164,11 +167,11 @@ vfs_pool:
     db 'Welcome from README.TXT'
     times (VFS_SLOT_SIZE - 23) db 0
 
-    ; Слот 3: KERNEL.SYS (24 байта)
+    ; Слот 3: KERNEL.SYS
     db '[BINARY KERNEL IMAGE x86]'
     times (VFS_SLOT_SIZE - 24) db 0
 
-    ; Слот 4: BOOT.BIN (19 байт)
+    ; Слот 4: BOOT.BIN
     db '[MBR BOOTLOADER 512B]'
     times (VFS_SLOT_SIZE - 19) db 0
 

@@ -27,27 +27,11 @@ start:
     mov ax, 0x0003
     int 0x10
 
-    ; Установка курсора на строку 0, колонку 0
-    mov ah, 0x02
-    mov bh, 0
-    mov dh, 0
-    mov dl, 0
-    int 0x10
-
-    ; Вывод сообщения об успешной загрузке ядра
-    mov si, msg_kernel_loaded
-    call video_print_string
-
-.wait_enter:
-    mov ah, 0x00
-    int 0x16
-    cmp al, 13              ; Ожидаем Enter
-    jne .wait_enter
-
+    ; Сразу переходим к экрану приветствия (без ожидания Enter после загрузчика)
 welcome_screen:
-    ; Включаем стандартный мигающий курсор
+    ; Скрываем мигающий курсор на экране приветствия
     mov ah, 0x01
-    mov cx, 0x0607
+    mov ch, 0x32
     int 0x10
 
     ; 1. Очистка экрана и установка желтого фона с белым текстом (0x6F)
@@ -84,14 +68,37 @@ welcome_screen:
     mov si, msg_navbar
     call video_print_string
 
-.key_loop:
+    ; Ожидание 5 секунд с возможностью досрочно нажать Enter или ESC
+    ; BIOS системный таймер тикает ~18.2 раза в секунду -> 91 тик ≈ 5.0 секунд
+    mov ah, 0x00
+    int 0x1A                ; CX:DX = текущее число тиков с полуночи
+    add dx, 91
+    adc cx, 0
+    mov [welcome_end_lo], dx
+    mov [welcome_end_hi], cx
+
+.wait_loop:
+    ; Проверяем клавиатуру (неблокирующий вызов)
+    mov ah, 0x01
+    int 0x16
+    jz .check_timer
+
     mov ah, 0x00
     int 0x16
-    cmp al, 27              ; Ожидаем ESC для перезагрузки
+    cmp al, 27              ; ESC -> перезагрузка
     je reboot
-    cmp al, 13              ; Ожидаем Enter для перехода на Рабочий Стол
+    cmp al, 13              ; Enter -> сразу на Рабочий Стол
     je init_desktop
-    jmp .key_loop
+
+.check_timer:
+    mov ah, 0x00
+    int 0x1A
+    cmp cx, [welcome_end_hi]
+    ja init_desktop
+    jb .wait_loop
+    cmp dx, [welcome_end_lo]
+    jae init_desktop
+    jmp .wait_loop
 
 ; ==========================================
 ; ИНИЦИАЛИЗАЦИЯ И ЦИКЛ РАБОЧЕГО СТОЛА
@@ -105,8 +112,8 @@ init_desktop:
     mov byte [active_menu], 0
     mov byte [menu_sel], 0
     mov byte [modal_open], 0
-    mov byte [newfile_active], 0
     mov byte [editor_active], 0
+    mov byte [newfile_active], 0
     mov byte [fs_view], 0
     mov byte [drive_sel], 0
     mov byte [cur_dir_id], 0xFF
@@ -128,31 +135,31 @@ desktop_loop:
     mov ah, 0x00
     int 0x16
 
-    ; 0. Если открыт текстовый редактор
-    cmp byte [editor_active], 1
-    jne .check_newfile
-    jmp editor_handle_keys
-
-.check_newfile:
-    ; 0.5. Если открыто окно создания нового .TXT файла
+    ; 0. Если открыто окно создания нового файла
     cmp byte [newfile_active], 1
-    jne .check_modal
+    jne .check_editor
     jmp newfile_handle_keys
 
+.check_editor:
+    ; 1. Если открыт текстовый редактор
+    cmp byte [editor_active], 1
+    jne .check_modal
+    jmp editor_handle_keys
+
 .check_modal:
-    ; 1. Если открыто модальное окно "About MyOS"
+    ; 2. Если открыто модальное окно "About MyOS"
     cmp byte [modal_open], 1
     jne .check_menu
     jmp handle_modal_keys
 
 .check_menu:
-    ; 2. Если открыто выпадающее меню (File или System)
+    ; 3. Если открыто выпадающее меню (File или System)
     cmp byte [active_menu], 0
     je .check_hotkeys
     jmp handle_menu_keys
 
 .check_hotkeys:
-    ; 3. Базовые горячие клавиши рабочего стола
+    ; 4. Базовые горячие клавиши рабочего стола
     cmp ah, 0x3B            ; F1 -> Меню File
     jne .not_f1
     jmp open_file_menu
@@ -166,7 +173,7 @@ desktop_loop:
     jmp reboot
 
 .pass_to_fs:
-    ; 4. Передаем управление модулю файловой системы
+    ; 5. Передаем управление модулю файловой системы
     jmp fs_handle_keys
 
 ; --- Обработка клавиш в модальном окно ---
