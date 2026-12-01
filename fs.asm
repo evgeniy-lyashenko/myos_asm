@@ -9,9 +9,9 @@ fs_draw_window:
     ; РЕЖИМ 0: [ My Computer ]
     ; ==========================================
     mov ch, 5
-    mov cl, 9
+    mov cl, 3
     mov dh, 18
-    mov dl, 71
+    mov dl, 77
     mov bh, 0x1F
     mov si, msg_win_title
     call video_draw_window
@@ -23,7 +23,7 @@ fs_draw_window:
     mov bl, 0x0F
 .dc_norm:
     mov dh, 8
-    mov dl, 11
+    mov dl, 5
     mov si, msg_drive_c
     call video_print_attr_string
 
@@ -34,13 +34,13 @@ fs_draw_window:
     mov bl, 0x0F
 .dd_norm:
     mov dh, 10
-    mov dl, 11
+    mov dl, 5
     mov si, msg_drive_d
     call video_print_attr_string
 
     ; Подсказка
     mov dh, 16
-    mov dl, 11
+    mov dl, 5
     mov bl, 0x17
     mov si, msg_mycomp_hint
     call video_print_attr_string
@@ -53,9 +53,9 @@ fs_draw_window:
     call fs_build_title         ; Формируем заголовок окна в fs_title_buf
 
     mov ch, 5
-    mov cl, 9
+    mov cl, 3
     mov dh, 18
-    mov dl, 71
+    mov dl, 77
     mov bh, 0x1F
     mov si, fs_title_buf
     call video_draw_window
@@ -96,7 +96,7 @@ fs_draw_window:
 .row_norm:
     mov dh, 8
     add dh, [fs_match_idx]
-    mov dl, 11
+    mov dl, 5
     mov si, fs_row_buf
     call video_print_attr_string
 
@@ -112,7 +112,7 @@ fs_draw_window:
 
     ; Подсказка внизу окна
     mov dh, 16
-    mov dl, 11
+    mov dl, 5
     mov bl, 0x17
     mov si, msg_fs_hint_c
     call video_print_attr_string
@@ -122,62 +122,282 @@ fs_draw_window:
     ret
 
 ; ==========================================
-; МОДАЛЬНОЕ ОКНО СОЗДАНИЯ НОВОГО .TXT ФАЙЛА (F3)
+; МОДАЛЬНОЕ ОКНО СОЗДАНИЯ .TXT ФАЙЛА (F3)
 ; ==========================================
 fs_draw_newfile_modal:
     pusha
     mov ch, 8
-    mov cl, 18
+    mov cl, 20
     mov dh, 15
-    mov dl, 62
+    mov dl, 60
     mov bh, 0x70
     mov si, msg_nf_title
     call video_draw_window
 
-    ; Текст приглашения
     mov dh, 10
-    mov dl, 21
+    mov dl, 22
     mov bl, 0x70
     mov si, msg_nf_prompt
     call video_print_attr_string
 
-    ; Поле ввода имени (черный фон, ярко-белый текст)
-    mov ax, 0x0600
-    mov bh, 0x0F
-    mov cx, 0x0C15              ; строка 12, колонка 21
-    mov dx, 0x0C23              ; строка 12, колонка 35
-    int 0x10
-
-    ; Выводим введенное имя
-    mov dh, 12
+    ; Поле ввода имени файла (строка 11, колонка 22)
+    mov dh, 11
     mov dl, 22
     mov bl, 0x0F
     mov si, nf_name_buf
     call video_print_attr_string
 
-    ; Выводим расширение .TXT рядом с полем ввода
-    mov dh, 12
-    mov dl, 36
-    mov bl, 0x70
+    ; Отрисовка расширения .TXT сразу после введенного имени
+    mov dh, 11
+    mov dl, 22
+    add dl, [nf_len]
+    mov bl, 0x0E
     mov si, msg_nf_ext
     call video_print_attr_string
 
-    ; Подсказка управления
-    mov dh, 14
-    mov dl, 21
+    ; Добиваем остаток поля ввода пробелами для ровной рамки
+    mov cl, [nf_len]
+    add cl, 4                   ; Длина ".TXT"
+.pad_loop:
+    cmp cl, 16
+    jge .draw_hint
+    mov dh, 11
+    mov dl, 22
+    add dl, cl
+    mov bl, 0x0F
+    mov si, msg_nf_space
+    call video_print_attr_string
+    inc cl
+    jmp .pad_loop
+
+.draw_hint:
+    mov dh, 13
+    mov dl, 22
     mov bl, 0x70
     mov si, msg_nf_hint
     call video_print_attr_string
 
-    ; Устанавливаем мигающий аппаратный курсор в поле ввода
+    ; Ставим аппаратный курсор в позицию ввода имени
     mov ah, 0x02
     mov bh, 0
-    mov dh, 12
+    mov dh, 11
     mov dl, 22
     add dl, [nf_len]
     int 0x10
 
     popa
+    ret
+
+newfile_open:
+    pusha
+    cmp byte [fs_count], 7
+    jge .abort                  ; В папке уже максимум отображаемых элементов
+
+    ; Проверяем, есть ли свободный слот в vfs_table
+    call fs_find_free_slot
+    jc .abort
+
+    mov byte [newfile_active], 1
+    mov byte [nf_len], 0
+
+    mov di, nf_name_buf
+    mov cx, 12
+    xor al, al
+    rep stosb
+
+    ; Включаем мигающий курсор
+    mov ah, 0x01
+    mov cx, 0x0607
+    int 0x10
+
+    call fs_draw_newfile_modal
+.abort:
+    popa
+    ret
+
+newfile_handle_keys:
+    ; ESC -> Отмена
+    cmp al, 27
+    je .close_modal
+
+    ; Enter -> Создать файл
+    cmp al, 13
+    je .create_file
+
+    ; Backspace -> Удалить последний символ
+    cmp ah, 0x0E
+    je .backspace
+    cmp al, 0x08
+    je .backspace
+    cmp al, 0x7F
+    je .backspace
+
+    ; Допустимые символы для имени (макс 7 символов + ".TXT" = 11 символов + 0)
+    cmp byte [nf_len], 7
+    jge desktop_loop
+
+    ; Преобразуем строчные буквы a..z в заглавные A..Z
+    cmp al, 'a'
+    jb .check_valid
+    cmp al, 'z'
+    ja .check_valid
+    sub al, 32
+
+.check_valid:
+    cmp al, 'A'
+    jb .check_digits
+    cmp al, 'Z'
+    jbe .append_char
+
+.check_digits:
+    cmp al, '0'
+    jb .check_sym
+    cmp al, '9'
+    jbe .append_char
+
+.check_sym:
+    cmp al, '_'
+    je .append_char
+    cmp al, '-'
+    je .append_char
+    jmp desktop_loop
+
+.append_char:
+    xor bx, bx
+    mov bl, [nf_len]
+    mov [nf_name_buf + bx], al
+    inc byte [nf_len]
+    mov byte [nf_name_buf + bx + 1], 0
+    call fs_draw_newfile_modal
+    jmp desktop_loop
+
+.backspace:
+    cmp byte [nf_len], 0
+    je desktop_loop
+    dec byte [nf_len]
+    xor bx, bx
+    mov bl, [nf_len]
+    mov byte [nf_name_buf + bx], 0
+    call fs_draw_newfile_modal
+    jmp desktop_loop
+
+.create_file:
+    cmp byte [nf_len], 0
+    je desktop_loop             ; Пустое имя не создаем
+
+    call fs_find_free_slot      ; AL = индекс свободного слота, DI = адрес дескриптора
+    jc .close_modal
+
+    push ax                     ; Сохраняем индекс слота
+
+    ; 1. Очищаем дескриптор (20 байт)
+    push di
+    mov cx, VFS_ENTRY_SIZE
+    xor al, al
+    rep stosb
+    pop di
+
+    ; 2. Записываем имя файла + ".TXT" в [DI + 0..11]
+    push di
+    mov si, nf_name_buf
+.copy_fname:
+    lodsb
+    cmp al, 0
+    je .append_ext
+    stosb
+    jmp .copy_fname
+.append_ext:
+    mov byte [di], '.'
+    mov byte [di+1], 'T'
+    mov byte [di+2], 'X'
+    mov byte [di+3], 'T'
+    mov byte [di+4], 0
+    pop di
+
+    ; 3. Заполняем метаданные дескриптора
+    mov byte [di + 12], 1       ; Тип = 1 (файл)
+    mov al, [cur_dir_id]
+    mov [di + 13], al           ; Parent ID = текущая открытая директория
+
+    ; 4. Вычисляем адрес буфера в vfs_pool: vfs_pool + (slot_idx * 256)
+    pop ax                      ; AL = индекс слота
+    xor ah, ah
+    mov bx, VFS_SLOT_SIZE
+    mul bx
+    add ax, vfs_pool
+    mov [di + 16], ax           ; Указатель на пул данных
+
+    ; 5. Формируем содержимое: "Welcome from <FILENAME>.TXT"
+    push di                     ; Сохраняем указатель на дескриптор
+    mov di, ax                  ; DI = буфер данных файла в vfs_pool
+
+    ; Очищаем слот в пуле (256 байт)
+    push di
+    mov cx, VFS_SLOT_SIZE
+    xor al, al
+    rep stosb
+    pop di
+
+    ; Копируем префикс "Welcome from "
+    mov si, msg_nf_content_pref
+    xor cx, cx                  ; Счетчик длины содержимого
+.copy_pref:
+    lodsb
+    cmp al, 0
+    je .copy_full_name
+    stosb
+    inc cx
+    jmp .copy_pref
+
+.copy_full_name:
+    ; Дописываем полное имя файла из дескриптора
+    pop bx                      ; BX = адрес дескриптора
+    push bx
+    mov si, bx
+.copy_cname:
+    lodsb
+    cmp al, 0
+    je .finish_content
+    stosb
+    inc cx
+    jmp .copy_cname
+
+.finish_content:
+    pop di                      ; DI = адрес дескриптора
+    mov [di + 14], cx           ; Сохраняем размер файла в байтах
+
+.close_modal:
+    mov byte [newfile_active], 0
+
+    ; Скрываем мигающий курсор обратно для рабочего стола
+    mov ah, 0x01
+    mov ch, 0x32
+    int 0x10
+
+    call ui_draw_desktop
+    jmp desktop_loop
+
+; Ищет свободный слот в vfs_table -> Выход: AL = индекс, DI = адрес, CF=1 если мест нет
+fs_find_free_slot:
+    push cx
+    xor cl, cl
+.loop:
+    cmp cl, VFS_MAX_ENTRIES
+    jge .full
+    mov al, cl
+    call fs_get_entry_ptr
+    cmp byte [di + 12], 0
+    je .found
+    inc cl
+    jmp .loop
+.found:
+    mov al, cl
+    clc
+    pop cx
+    ret
+.full:
+    stc
+    pop cx
     ret
 
 ; ==========================================
@@ -315,14 +535,14 @@ fs_build_title:
     popa
     ret
 
-; Форматирует запись DI в 59-символьную строку fs_row_buf
+; Форматирует запись DI в 71-символьную строку fs_row_buf
 fs_format_row:
     pusha
     push di                     ; Сохраняем указатель на дескриптор
 
-    ; 1. Заполняем буфер 59 пробелами и ставим 0 в конце
+    ; 1. Заполняем буфер 71 пробелом и ставим 0 в конце
     mov di, fs_row_buf
-    mov cx, 59
+    mov cx, 71
     mov al, ' '
     rep stosb
     mov byte [di], 0
@@ -354,14 +574,14 @@ fs_format_row:
     stosb
     jmp .copy_file_name
 
-    ; 3. Записываем <DIR> или размер в колонку 49 буфера
+    ; 3. Записываем <DIR> или размер в колонку 61 буфера (выравнивание по правому краю окна)
 .format_meta:
     pop si                      ; Восстанавливаем указатель на дескриптор
     cmp byte [si + 12], 2
     jne .print_file_size
 
     ; Это папка -> пишем <DIR>
-    mov di, fs_row_buf + 49
+    mov di, fs_row_buf + 61
     mov si, msg_tag_dir
     mov cx, 5
     rep movsb
@@ -370,7 +590,7 @@ fs_format_row:
 .print_file_size:
     ; Это файл -> выводим размер из [SI + 14]
     mov ax, [si + 14]
-    mov di, fs_row_buf + 49
+    mov di, fs_row_buf + 61
     call fs_int_to_str          ; Запишет число и сдвинет DI
     mov byte [di], ' '
     mov byte [di+1], 'B'
@@ -449,8 +669,10 @@ fs_handle_keys:
 
     ; --- Клавиши внутри диска C: и подкаталогов ---
 handle_vfs_keys:
-    cmp ah, 0x3D                ; F3 -> Создать новый .TXT файл в текущей папке
+    cmp ah, 0x3D                ; F3 -> Создать .TXT в текущей директории диска C:
     je .vfs_new_txt
+    cmp ah, 0x53                ; Delete -> Удалить выделенный .TXT файл
+    je .vfs_delete_txt
     cmp ah, 0x0E                ; Backspace (скан-код)
     je .vfs_back
     cmp al, 0x08                ; Backspace (ASCII)
@@ -466,10 +688,55 @@ handle_vfs_keys:
     jmp desktop_loop
 
 .vfs_new_txt:
-    ; Проверяем, что в текущей папке меньше 7 видимых элементов
-    cmp byte [fs_count], 7
-    jge desktop_loop
     call newfile_open
+    jmp desktop_loop
+
+.vfs_delete_txt:
+    cmp byte [fs_count], 0
+    je desktop_loop
+
+    call fs_get_selected_entry  ; AL = индекс в vfs_table, DI = адрес записи
+    jc desktop_loop
+
+    ; Удаляем только обычные файлы (тип == 1)
+    cmp byte [di + 12], 1
+    jne desktop_loop
+
+    ; Проверяем, что это .TXT файл
+    call fs_is_txt_file
+    jc desktop_loop
+
+    ; Очищаем слот данных в vfs_pool (если указатель не нулевой)
+    push di
+    mov bx, [di + 16]
+    test bx, bx
+    jz .clear_descriptor
+    mov di, bx
+    mov cx, VFS_SLOT_SIZE
+    xor al, al
+    rep stosb
+
+.clear_descriptor:
+    ; Обнуляем дескриптор в vfs_table (20 байт)
+    pop di
+    mov cx, VFS_ENTRY_SIZE
+    xor al, al
+    rep stosb
+
+    ; Корректируем индекс выделения fs_sel, если удалили последний элемент в списке
+    mov al, [fs_count]
+    dec al                      ; Новое количество элементов после удаления
+    jz .reset_sel
+    cmp [fs_sel], al
+    jb .redraw_after_del
+    dec byte [fs_sel]
+    jmp .redraw_after_del
+
+.reset_sel:
+    mov byte [fs_sel], 0
+
+.redraw_after_del:
+    call fs_draw_window
     jmp desktop_loop
 
 .vfs_back:
@@ -534,207 +801,3 @@ handle_vfs_keys:
     mov byte [fs_sel], 0
     call fs_draw_window
     jmp desktop_loop
-
-; ==========================================
-; ЛОГИКА СОЗДАНИЯ НОВОГО .TXT ФАЙЛА
-; ==========================================
-newfile_open:
-    pusha
-    mov byte [newfile_active], 1
-    mov byte [nf_len], 0
-
-    ; Очищаем буфер имени файла
-    mov di, nf_name_buf
-    mov cx, 8
-    xor al, al
-    rep stosb
-
-    ; Включаем мигающий текстовый курсор
-    mov ah, 0x01
-    mov cx, 0x0607
-    int 0x10
-
-    call fs_draw_newfile_modal
-    popa
-    ret
-
-newfile_handle_keys:
-    ; ESC -> Отмена
-    cmp al, 27
-    je .cancel
-
-    ; Enter -> Создать файл
-    cmp al, 13
-    je .create
-
-    ; Backspace -> Удалить последний символ
-    cmp ah, 0x0E
-    je .backspace
-    cmp al, 0x08
-    je .backspace
-    cmp al, 0x7F
-    je .backspace
-
-    ; Допускаем до 7 символов (чтобы ИМЯ.TXT = 11 символов + 0 влезло в 12 байт)
-    cmp byte [nf_len], 7
-    jge desktop_loop
-
-    ; Перевод строчных латинских букв a..z в заглавные A..Z
-    cmp al, 'a'
-    jb .check_valid
-    cmp al, 'z'
-    ja .check_valid
-    sub al, 32
-
-.check_valid:
-    ; Разрешаем A..Z, 0..9, символ подчеркивания и дефис
-    cmp al, '_'
-    je .append_char
-    cmp al, '-'
-    je .append_char
-    cmp al, '0'
-    jb desktop_loop
-    cmp al, '9'
-    jbe .append_char
-    cmp al, 'A'
-    jb desktop_loop
-    cmp al, 'Z'
-    ja desktop_loop
-
-.append_char:
-    xor bx, bx
-    mov bl, [nf_len]
-    mov [nf_name_buf + bx], al
-    inc byte [nf_len]
-    mov byte [nf_name_buf + bx + 1], 0
-    call fs_draw_newfile_modal
-    jmp desktop_loop
-
-.backspace:
-    cmp byte [nf_len], 0
-    je desktop_loop
-    dec byte [nf_len]
-    xor bx, bx
-    mov bl, [nf_len]
-    mov byte [nf_name_buf + bx], 0
-    call fs_draw_newfile_modal
-    jmp desktop_loop
-
-.create:
-    ; Не создаем файл с пустым именем
-    cmp byte [nf_len], 0
-    je desktop_loop
-
-    call newfile_commit
-    jmp .close_modal
-
-.cancel:
-    nop
-
-.close_modal:
-    mov byte [newfile_active], 0
-
-    ; Скрываем мигающий курсор обратно для рабочего стола
-    mov ah, 0x01
-    mov ch, 0x32
-    int 0x10
-
-    call ui_draw_desktop
-    jmp desktop_loop
-
-; Ищет свободный слот в vfs_table и записывает файл в текущую папку (cur_dir_id)
-newfile_commit:
-    pusha
-    xor cl, cl                  ; Индекс слота (0..15)
-.find_slot:
-    cmp cl, VFS_MAX_ENTRIES
-    jge .done                   ; Нет свободных слотов
-
-    mov al, cl
-    call fs_get_entry_ptr       ; DI = адрес дескриптора в vfs_table
-    cmp byte [di + 12], 0       ; Слот свободен?
-    je .slot_found
-
-    inc cl
-    jmp .find_slot
-
-.slot_found:
-    ; 1. Очищаем 20 байт дескриптора
-    push di
-    mov cx, VFS_ENTRY_SIZE
-    xor al, al
-    cld
-    rep stosb
-    pop di
-
-    ; 2. Записываем полное имя файла ("ИМЯ.TXT") в дескриптор [DI + 0..11]
-    push di
-    mov si, nf_name_buf
-.copy_fname:
-    lodsb
-    cmp al, 0
-    je .add_ext
-    stosb
-    jmp .copy_fname
-
-.add_ext:
-    mov byte [di], '.'
-    mov byte [di+1], 'T'
-    mov byte [di+2], 'X'
-    mov byte [di+3], 'T'
-    mov byte [di+4], 0
-    pop di
-
-    ; 3. Устанавливаем метаданные: тип = 1 (файл), родитель = текущая папка [cur_dir_id]
-    mov byte [di + 12], 1
-    mov al, [cur_dir_id]
-    mov [di + 13], al
-
-    ; 4. Вычисляем адрес буфера в vfs_pool: vfs_pool + (slot_idx * 256)
-    xor ax, ax
-    mov al, cl                  ; CL = индекс найденного слота
-    shl ax, 8                   ; AX = CL * 256 (VFS_SLOT_SIZE)
-    add ax, vfs_pool
-    mov [di + 16], ax           ; Сохраняем указатель на буфер в дескриптор
-
-    ; 5. Очищаем буфер данных файла (256 байт)
-    push di
-    mov di, ax
-    mov cx, VFS_SLOT_SIZE
-    xor al, al
-    rep stosb
-    pop di
-
-    ; 6. Записываем содержимое: "Welcome from " + полное имя файла (ИМЯ.TXT)
-    mov bx, [di + 16]           ; BX = начало буфера данных
-    push di                     ; Сохраняем дескриптор
-
-    mov di, bx
-    mov si, msg_welcome_prefix  ; "Welcome from " (13 байт)
-.copy_pref:
-    lodsb
-    cmp al, 0
-    je .copy_full_name
-    stosb
-    jmp .copy_pref
-
-.copy_full_name:
-    pop si                      ; SI = дескриптор (в начале лежит "ИМЯ.TXT")
-    push si
-.copy_fn_loop:
-    lodsb
-    cmp al, 0
-    je .calc_len
-    stosb
-    jmp .copy_fn_loop
-
-.calc_len:
-    ; Длина содержимого = DI - BX
-    mov ax, di
-    sub ax, bx
-    pop di                      ; Восстанавливаем дескриптор
-    mov [di + 14], ax           ; Записываем размер файла в дескриптор
-
-.done:
-    popa
-    ret
