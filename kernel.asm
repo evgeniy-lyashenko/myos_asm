@@ -27,11 +27,13 @@ start:
     mov ax, 0x0003
     int 0x10
 
-    ; Сразу переходим к экрану приветствия (без ожидания Enter после загрузчика)
+    ; Сразу переходим к экрану приветствия
+    jmp welcome_screen
+
 welcome_screen:
-    ; Скрываем мигающий курсор на экране приветствия
+    ; Включаем стандартный мигающий курсор
     mov ah, 0x01
-    mov ch, 0x32
+    mov cx, 0x0607
     int 0x10
 
     ; 1. Очистка экрана и установка желтого фона с белым текстом (0x6F)
@@ -58,47 +60,47 @@ welcome_screen:
     mov si, msg_welcome
     call video_print_string
 
-    ; 4. Вывод подсказки на панели навигации (строка 24, колонка 2)
+    ; 4. Вывод подсказки на панели навигации (строка 24, колонка 8)
     mov ah, 0x02
     mov bh, 0
     mov dh, 24
-    mov dl, 2
+    mov dl, 8
     int 0x10
 
     mov si, msg_navbar
     call video_print_string
 
-    ; Ожидание 5 секунд с возможностью досрочно нажать Enter или ESC
-    ; BIOS системный таймер тикает ~18.2 раза в секунду -> 91 тик ≈ 5.0 секунд
+    ; 5. Вычисляем время окончания 5-секундного ожидания (91 тик BIOS ~ 5.0 сек)
     mov ah, 0x00
-    int 0x1A                ; CX:DX = текущее число тиков с полуночи
+    int 0x1A                ; CX:DX = текущее число тиков с полуночи (18.2 тика/сек)
     add dx, 91
     adc cx, 0
     mov [welcome_end_lo], dx
     mov [welcome_end_hi], cx
 
-.wait_loop:
-    ; Проверяем клавиатуру (неблокирующий вызов)
-    mov ah, 0x01
-    int 0x16
-    jz .check_timer
-
-    mov ah, 0x00
-    int 0x16
-    cmp al, 27              ; ESC -> перезагрузка
-    je reboot
-    cmp al, 13              ; Enter -> сразу на Рабочий Стол
-    je init_desktop
-
-.check_timer:
+.key_loop:
+    ; Проверяем системный таймер BIOS (int 0x1A / AH=00h)
     mov ah, 0x00
     int 0x1A
     cmp cx, [welcome_end_hi]
-    ja init_desktop
-    jb .wait_loop
+    ja init_desktop         ; Старшее слово больше -> 5 секунд прошло
+    jb .check_key
     cmp dx, [welcome_end_lo]
-    jae init_desktop
-    jmp .wait_loop
+    jae init_desktop        ; Младшее слово достигло цели -> 5 секунд прошло
+
+.check_key:
+    ; Неблокирующая проверка нажатия клавиши
+    mov ah, 0x01
+    int 0x16
+    jz .key_loop
+
+    mov ah, 0x00
+    int 0x16
+    cmp al, 27              ; ESC -> немедленная перезагрузка
+    je reboot
+    cmp al, 13              ; Enter -> немедленный переход на Рабочий Стол
+    je init_desktop
+    jmp .key_loop
 
 ; ==========================================
 ; ИНИЦИАЛИЗАЦИЯ И ЦИКЛ РАБОЧЕГО СТОЛА
@@ -114,6 +116,7 @@ init_desktop:
     mov byte [modal_open], 0
     mov byte [editor_active], 0
     mov byte [newfile_active], 0
+    mov byte [delfile_active], 0
     mov byte [fs_view], 0
     mov byte [drive_sel], 0
     mov byte [cur_dir_id], 0xFF
@@ -135,31 +138,37 @@ desktop_loop:
     mov ah, 0x00
     int 0x16
 
-    ; 0. Если открыто окно создания нового файла
-    cmp byte [newfile_active], 1
-    jne .check_editor
-    jmp newfile_handle_keys
-
-.check_editor:
-    ; 1. Если открыт текстовый редактор
+    ; 0. Если открыт текстовый редактор
     cmp byte [editor_active], 1
-    jne .check_modal
+    jne .check_newfile
     jmp editor_handle_keys
 
+.check_newfile:
+    ; 0.5. Если открыт диалог создания файла (F3)
+    cmp byte [newfile_active], 1
+    jne .check_delfile
+    jmp newfile_handle_keys
+
+.check_delfile:
+    ; 0.6. Если открыт диалог подтверждения удаления файла (Delete)
+    cmp byte [delfile_active], 1
+    jne .check_modal
+    jmp delfile_handle_keys
+
 .check_modal:
-    ; 2. Если открыто модальное окно "About MyOS"
+    ; 1. Если открыто модальное окно "About MyOS"
     cmp byte [modal_open], 1
     jne .check_menu
     jmp handle_modal_keys
 
 .check_menu:
-    ; 3. Если открыто выпадающее меню (File или System)
+    ; 2. Если открыто выпадающее меню (File или System)
     cmp byte [active_menu], 0
     je .check_hotkeys
     jmp handle_menu_keys
 
 .check_hotkeys:
-    ; 4. Базовые горячие клавиши рабочего стола
+    ; 3. Базовые горячие клавиши рабочего стола
     cmp ah, 0x3B            ; F1 -> Меню File
     jne .not_f1
     jmp open_file_menu
@@ -173,7 +182,7 @@ desktop_loop:
     jmp reboot
 
 .pass_to_fs:
-    ; 5. Передаем управление модулю файловой системы
+    ; 4. Передаем управление модулю файловой системы
     jmp fs_handle_keys
 
 ; --- Обработка клавиш в модальном окно ---

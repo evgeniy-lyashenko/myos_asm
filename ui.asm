@@ -29,10 +29,16 @@ ui_draw_desktop:
     mov si, msg_desktop_nav
     call video_print_attr_string
 
-    ; 5. Поверх рисуем модальные окна или активное выпадающее меню
+    ; 5. Поверх рисуем активное модальное окно или выпадающее меню
     cmp byte [newfile_active], 1
-    jne .check_modal
+    jne .check_delfile
     call fs_draw_newfile_modal
+    jmp .done
+
+.check_delfile:
+    cmp byte [delfile_active], 1
+    jne .check_modal
+    call fs_draw_delfile_modal
     jmp .done
 
 .check_modal:
